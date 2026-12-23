@@ -35,7 +35,7 @@ exec "$K6_REAL" inspect --include-system-env-vars "$3" > /dev/null
 EOF
 chmod +x "$tmp/bin/k6"
 export PATH="$tmp/bin:$PATH"
-for expected in capacity autoscaling spike-large mixed-load soak spike-1000 capacity-1000; do
+for expected in capacity autoscaling spike-large mixed-load soak spike-1000 spike-3000 capacity-1000; do
   export expected
   bash scripts/run.sh "$expected"
 done

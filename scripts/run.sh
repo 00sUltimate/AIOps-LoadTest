@@ -10,7 +10,7 @@ export BASE_URL="${BASE_URL:?Set BASE_URL or copy .env.example to .env}"
 unset LOAD_PROFILE
 case "${1:-smoke}" in
   smoke|load|stress|spike|browse|login|plan|user-flow) test_name="${1:-smoke}" ;;
-  capacity|autoscaling|spike-large|mixed-load|soak|spike-1000|capacity-1000)
+  capacity|autoscaling|spike-large|mixed-load|soak|spike-1000|spike-3000|capacity-1000)
     export LOAD_PROFILE="$1"
     test_name=load
     if [[ "$1" == mixed-load ]]; then test_name=user-flow; fi
@@ -23,6 +23,6 @@ case "${1:-smoke}" in
     test_name=recovery
     export FAULT_TARGET="${2:?Choose ecs, ec2 or database}"
     ;;
-  *) echo 'Usage: bash scripts/run.sh [smoke|load|stress|spike|browse|login|plan|user-flow|recovery TARGET|capacity|autoscaling|spike-large|mixed-load|soak|spike-1000|capacity-1000]' >&2; exit 2 ;;
+  *) echo 'Usage: bash scripts/run.sh [smoke|load|stress|spike|browse|login|plan|user-flow|recovery TARGET|capacity|autoscaling|spike-large|mixed-load|soak|spike-1000|spike-3000|capacity-1000]' >&2; exit 2 ;;
 esac
 exec k6 run --no-usage-report "k6/tests/$test_name.js"

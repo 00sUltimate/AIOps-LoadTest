@@ -9,17 +9,20 @@ function positiveInt(name, fallback) {
 
 // Each row is [phase, seconds, target as a fraction of peak VUs].
 // A repeated target is a stable window for comparing latency and throughput.
-// Keep the short, high-concurrency schedules separate from existing commands.
-const fastSearch = { peak: 1000, maxVus: 1000, maxSeconds: 65, abortDelay: '5s' };
-const profiles = {
-  'spike-1000': {
-    ...fastSearch,
+function sustainedSpike(peak) {
+  return {
+    peak, maxVus: peak, maxSeconds: 630, abortDelay: '5s',
     stages: [
-      ['up', 1, 1], ['peak', 30, 1], ['down', 4, 0.1], ['recovery', 25, 0.1],
+      ['up', 1, 1], ['peak', 600, 1], ['down', 4, 0.1], ['recovery', 25, 0.1],
     ],
-  },
+  };
+}
+
+const profiles = {
+  'spike-1000': sustainedSpike(1000),
+  'spike-3000': sustainedSpike(3000),
   'capacity-1000': {
-    ...fastSearch,
+    peak: 1000, maxVus: 1000, maxSeconds: 65, abortDelay: '5s',
     stages: [
       ...[0.1, 0.25, 0.5, 0.75, 1].flatMap((ratio, i) => [
         [`ramp${i + 1}`, 2, ratio], [`level${i + 1}`, 10, ratio],
