@@ -6,6 +6,9 @@ TripAdvisor의 검색, 회원 인증, 일정 관리 API를 k6로 검증합니다
 | --- | --- | --- |
 | `smoke` | 관광지 검색 1회, 응답 형식 검사 | 없음 |
 | `load` | 검색어를 순환하며 1분 동안 1 → 5 → 0 VU | 없음 |
+| `stress` | 2분 동안 1 → 5 → 10 → 15 → 20 VU로 올리고 유지한 뒤 종료 | 테스트 환경의 허용 부하 확인 |
+| `spike` | 1분 동안 2 → 20 VU로 급증시킨 뒤 2 VU로 복귀하고 종료 | 테스트 환경의 허용 부하 확인 |
+| `recovery` | 약 5분 동안 헬스 체크와 관광지 상세 조회의 장애 및 회복 관찰 | 대상 인자 `ecs`, `ec2`, `database` 중 하나와 서울 관광지 데이터 |
 | `browse` | 검색 → 첫 관광지 상세 → 리뷰 목록 | 서울 지역 검색 결과 1개 이상 |
 | `login` | 로그인 → 내 정보 → 토큰 갱신 → 내 정보 재확인 → 로그아웃 | 테스트 계정 |
 | `plan` | 로그인 → 관광지 탐색 → 일정 목록 → 일정 생성 → 관광지 추가 → 상세 검증 → 삭제 → 로그아웃 | 검색 결과, 테스트 계정, 쓰기 허용 |
@@ -29,6 +32,22 @@ $env:BASE_URL = 'http://127.0.0.1:8080'
 k6 run --no-usage-report k6/tests/smoke.js
 k6 run --no-usage-report k6/tests/load.js
 ```
+
+## 부하와 장애 복구 확인
+
+먼저 `smoke`와 `load` 결과를 확인합니다. 부하 발생기와 대상 서버의 CPU, 네트워크, p95, 실패율을 기록하고 승인된 테스트 환경에서 각 실험을 따로 실행합니다.
+
+```bash
+export BASE_URL=http://127.0.0.1:8080
+bash scripts/run.sh stress
+bash scripts/run.sh spike
+bash scripts/run.sh recovery database
+```
+
+- `stress`는 20초마다 부하를 한 단계 올립니다. 20 VU를 20초 유지하고 20초에 걸쳐 종료합니다. 20 VU는 초기 실험값이며 서비스의 한계로 간주하지 않습니다.
+- `spike`는 10초 준비 후 2초 만에 2명에서 20명으로 올립니다. 10초 유지 후 2초에 걸쳐 2명으로 내려 26초간 회복을 관찰하고 10초 동안 종료합니다.
+- `load`, `stress`, `spike`는 1~3초 간격으로 검색어를 순환합니다. 10초 이후 누적 HTTP 실패율이 1% 이상이거나 검사 성공률이 99% 미만이면 조기 종료합니다.
+- `recovery`는 읽기 요청만 보냅니다. [ECS](chaos/ecs/README.md), [EC2](chaos/ec2/README.md), [DB](chaos/database/README.md) 실험에서 각각 무엇을 확인할지 정한 뒤 [복구 측정 방법](docs/bastion.md#장애-복구-측정)을 따릅니다.
 
 ## 로그인과 일정 테스트
 
@@ -69,7 +88,7 @@ Node.js 20 이상과 k6 환경에서 `node --test tests/scenarios.test.mjs`를 �
 | `k6/scenarios`, `k6/tests` | 사용자 행동과 테스트 진입점 |
 | `scripts` | 로컬 k6 설치, 테스트 파일 전송 준비 및 실행 |
 | `data` | 예제 계정 및 검색어 |
-| `chaos/{ecs,ec2,database}` | 향후 장애 시나리오용 빈 디렉토리 |
+| `chaos/{ecs,ec2,database}` | 대상별 실험 조건, 관측 항목과 복구 판정 기준 |
 | `results`, `docs` | 로컬 결과와 [실험 기록 양식](docs/test-report.md) |
 
 실제 계정은 로컬 `data/users.json`에만 둡니다. `.env`, 테스트 결과, 키 파일 및 로컬 도구는 커밋하지 않습니다.

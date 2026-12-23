@@ -1,7 +1,7 @@
 // Only use an ephemeral loopback server and synthetic credentials in a new directory.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,18 +14,28 @@ const local = join(root, '.tools/k6-v2.4.0-windows-amd64/k6.exe');
 const k6 = process.env.K6_BIN || (existsSync(local) ? local : 'k6');
 const users = [1, 2].map(id => ({ email: `vu${id}@example.invalid`, password: `fixture-${id}` }));
 
-async function simulate(t, script, { fault, vus = 1, writes = false, accounts = users } = {}) {
+async function simulate(t, script, { fault, vus = 1, writes = false, accounts = users, target } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'aiops-k6-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   cpSync(join(root, 'k6'), join(cwd, 'k6'), { recursive: true });
   mkdirSync(join(cwd, 'data'));
+  copyFileSync(join(root, 'data/keywords.json'), join(cwd, 'data/keywords.json'));
   writeFileSync(join(cwd, 'data/users.json'), JSON.stringify(accounts));
   const events = [];
   const plans = new Map();
   const sessions = new Map();
   let nextId = 40;
+  let healthCount = 0;
+  let detailCount = 0;
+  const unavailable = n => (fault === 'baseline' && n === 1) || (fault === 'outage' && n === 4)
+    || (fault === 'unstable' && (n === 4 || n === 6));
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (script === 'recovery' && url.pathname === '/healthz' && req.method === 'GET') {
+      events.push({ route: 'GET /healthz' });
+      const down = unavailable(++healthCount) && target !== 'database';
+      return send(down ? 503 : 200, { status: down ? 'DOWN' : 'UP' });
+    }
     const path = url.pathname.slice('/api/v1'.length);
     if (!url.pathname.startsWith('/api/v1/')) {
       res.writeHead(404).end();
@@ -52,7 +62,10 @@ async function simulate(t, script, { fault, vus = 1, writes = false, accounts = 
       const items = fault === 'empty' ? [] : [{ placeId: 17 }];
       return send(200, { items, totalCount: items.length });
     }
-    if (route === 'GET /places/17') return send(200, { placeId: 17, title: 'Park' });
+    if (route === 'GET /places/17') {
+      if (script === 'recovery' && unavailable(++detailCount)) return send(503, {});
+      return send(200, { placeId: 17, title: 'Park' });
+    }
     if (route === 'GET /places/17/reviews') return send(200, { items: [], totalCount: 0 });
     if (route === 'POST /auth/login') {
       const user = users.find(u => u.email === body.email && u.password === body.password);
@@ -103,6 +116,7 @@ async function simulate(t, script, { fault, vus = 1, writes = false, accounts = 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const env = { ...process.env, BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    FAULT_TARGET: target ?? '', PROBES: '7',
     VUS: String(vus), ALLOW_PLAN_WRITES: String(writes), ROUNDS: script === 'user-flow' ? '10' : '1' };
   let result;
   try {
@@ -117,6 +131,37 @@ async function simulate(t, script, { fault, vus = 1, writes = false, accounts = 
   return { events, plans, sessions, code: result.code ?? 0, output,
     count: route => events.filter(event => event.route === route).length };
 }
+
+test('recovery observes both paths throughout a drill', { concurrency: 4 }, async t => {
+  const cases = [
+    ['ecs', 'outage', 0], ['database', 'outage', 0],
+    ['ec2', 'unstable', 99], ['ecs', 'healthy', 0],
+  ];
+  await Promise.all(cases.map(([target, fault, expected]) => t.test(target + ' ' + fault, async sub => {
+    const run = await simulate(sub, 'recovery', { target, fault });
+    assert.equal(run.code, expected, run.output);
+    assert.equal(run.count('GET /healthz'), 7);
+    assert.equal(run.count('GET /places/17'), 7);
+    assert.ok(run.events.every(event => event.route.startsWith('GET ')));
+    assert.match(run.output, /baseline_ready/);
+    if (fault === 'outage') {
+      assert.match(run.output, /elapsedMs/);
+      if (target === 'database') assert.match(run.output, /healthOk.{1,5}true/);
+    } else {
+      assert.doesNotMatch(run.output, /elapsedMs/);
+    }
+  })));
+});
+
+test('recovery refuses invalid targets and a broken baseline', async t => {
+  const invalid = await simulate(t, 'recovery', { target: 'other' });
+  assert.notEqual(invalid.code, 0);
+  assert.equal(invalid.events.length, 0);
+  const failed = await simulate(t, 'recovery', { target: 'database', fault: 'baseline' });
+  assert.notEqual(failed.code, 0);
+  assert.equal(failed.count('GET /healthz'), 1);
+  assert.doesNotMatch(failed.output, /baseline_ready/);
+});
 
 test('search smoke accepts an empty page and sends one request', async t => {
   const run = await simulate(t, 'smoke', { fault: 'empty' });
