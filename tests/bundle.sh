@@ -20,3 +20,22 @@ for script in k6/tests/*.js; do
   k6 inspect -e BASE_URL=http://127.0.0.1 -e FAULT_TARGET=ec2 \
     -e ALLOW_PLAN_WRITES=true -e K6_USERS_FILE="$PWD/users.json" "$script" >/dev/null
 done
+
+# Check the runner's routing without generating load. k6 inspect only initializes the script.
+export BASE_URL=http://127.0.0.1 ALLOW_LARGE_LOAD=true ALLOW_PLAN_WRITES=true
+export K6_USERS_FILE="$PWD/users.json" VUS=1
+export K6_REAL
+K6_REAL=$(command -v k6)
+mkdir "$tmp/bin"
+cat > "$tmp/bin/k6" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == run && "$2" == --no-usage-report && "$LOAD_PROFILE" == "$expected" ]]
+exec "$K6_REAL" inspect --include-system-env-vars "$3" > /dev/null
+EOF
+chmod +x "$tmp/bin/k6"
+export PATH="$tmp/bin:$PATH"
+for expected in capacity autoscaling spike-large mixed-load soak; do
+  export expected
+  bash scripts/run.sh "$expected"
+done

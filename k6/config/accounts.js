@@ -30,7 +30,8 @@ export function account() {
   return user;
 }
 
-export function requireWrites() {
+export function requireWrites(requiredUsers = vus) {
+  if (users.length < requiredUsers) throw new Error('Provide one valid test account per peak VU');
   if (__ENV.ALLOW_PLAN_WRITES !== 'true') {
     throw new Error('Set ALLOW_PLAN_WRITES=true to create and remove temporary plans');
   }
