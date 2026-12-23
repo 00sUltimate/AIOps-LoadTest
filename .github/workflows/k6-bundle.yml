@@ -1,0 +1,75 @@
+name: k6 bundle
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      checksum: ${{ steps.bundle.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned k6
+        run: |
+          K6_INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/setup.sh
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Inspect all bundled tests and run loopback regression tests
+        id: bundle
+        run: |
+          bash tests/bundle.sh "$RUNNER_TEMP/k6.tar.gz"
+          echo "checksum=$(sha256sum "$RUNNER_TEMP/k6.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          node --test tests/scenarios.test.mjs
+
+  publish:
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == '00sUltimate/AIOps-LoadTest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: k6-bundle-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BUCKET: ${{ vars.LOADTEST_BUCKET }}
+      ROLE: ${{ vars.LOADTEST_PUBLISH_ROLE_ARN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Package the verified commit
+        env:
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+        run: |
+          : "${BUCKET:?Set LOADTEST_BUCKET}" "${ROLE:?Set LOADTEST_PUBLISH_ROLE_ARN}"
+          bash scripts/pack.sh --archive > "$RUNNER_TEMP/k6.tar.gz"
+          printf '%s  %s\n' "$CHECKSUM" "$RUNNER_TEMP/k6.tar.gz" | sha256sum --check -
+      - uses: aws-actions/configure-aws-credentials@56679e1868ea189f7c467cc2e6a5aa126e4a9ec4 # v6
+        with:
+          role-to-assume: ${{ vars.LOADTEST_PUBLISH_ROLE_ARN }}
+          aws-region: ap-northeast-2
+      - name: Publish a single checksummed object from the current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded revision $GITHUB_SHA"
+            exit 0
+          fi
+          archive="$RUNNER_TEMP/k6.tar.gz"
+          checksum=$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)
+          aws s3api put-object --bucket "$BUCKET" --key k6/current.tar.gz \
+            --expected-bucket-owner "$(cut -d: -f5 <<< "$ROLE")" \
+            --body "$archive" --checksum-algorithm SHA256 --checksum-sha256 "$checksum" --metadata "revision=$GITHUB_SHA"

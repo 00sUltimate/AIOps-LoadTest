@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# current 링크가 전환돼도 실행 중인 테스트는 같은 릴리스에서 모듈을 읽는다.
+cd -P "$(dirname "$0")/.."
 if [[ -z "${BASE_URL:-}" && -f .env ]]; then
   BASE_URL="$(sed -n 's/^BASE_URL=//p' .env | head -n 1 | tr -d '\r')"
 fi

@@ -9,9 +9,9 @@ if (!baseUrl.startsWith('https://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+
 const users = new SharedArray('test members', () => {
   let data;
   try {
-    data = JSON.parse(open('../../data/users.json'));
+    data = JSON.parse(open(__ENV.K6_USERS_FILE || '../../data/users.json'));
   } catch {
-    throw new Error('Create a valid data/users.json using data/users.example.json');
+    throw new Error('Provide K6_USERS_FILE or data/users.json using data/users.example.json');
   }
   if (!Array.isArray(data) || data.length < vus || data.some(user =>
     typeof user?.email !== 'string' || !user.email.trim() ||

@@ -78,7 +78,7 @@ Node.js 20 이상과 k6 환경에서 `node --test tests/scenarios.test.mjs`를 �
 
 ## AWS 실습 서버
 
-서버는 [AIOps의 Terraform](https://github.com/00sUltimate/AIOps/pull/91)에서 관리합니다. [접속 및 테스트 전송 방법](docs/bastion.md)에 따라 설치된 k6로 실행합니다. 서버 부팅만으로 API 요청을 보내지 않습니다.
+서버와 비공개 S3 버킷은 [AIOps의 Terraform](https://github.com/00sUltimate/AIOps/issues/105)에서 관리합니다. [최초 설정](docs/bastion.md) 후 main 변경 시 GitHub Actions가 묶음을 검증·게시합니다. Bastion은 부팅할 때와 이후 약 2분마다 동기화합니다. 부하 발생은 직접 실행할 때만 시작합니다.
 
 ## 디렉토리
 
@@ -91,4 +91,4 @@ Node.js 20 이상과 k6 환경에서 `node --test tests/scenarios.test.mjs`를 �
 | `chaos/{ecs,ec2,database}` | 대상별 실험 조건, 관측 항목과 복구 판정 기준 |
 | `results`, `docs` | 로컬 결과와 [실험 기록 양식](docs/test-report.md) |
 
-실제 계정은 로컬 `data/users.json`에만 둡니다. `.env`, 테스트 결과, 키 파일 및 로컬 도구는 커밋하지 않습니다.
+실제 계정은 로컬 `data/users.json` 또는 `K6_USERS_FILE`이 가리키는 개인 파일에만 둡니다. `.env`, 테스트 결과, 키 파일 및 로컬 도구는 커밋하지 않습니다.
