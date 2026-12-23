@@ -2,7 +2,7 @@
 # Session Manager에서 풀 수 있도록 테스트 코드와 검색어만 묶는다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tar -czf - k6/config/env.js k6/api/place.js k6/scenarios/search.js \
-  k6/tests/smoke.js k6/tests/load.js data/keywords.json scripts/run.sh |
-  base64 | tr -d '\r\n'
-printf '\n'
+tar -czf - k6/config/{env,accounts,workload}.js k6/api/{auth,client,place,plan}.js \
+  k6/scenarios/{login,plan,search}.js k6/tests/{smoke,load,browse,login,plan,user-flow}.js \
+  data/keywords.json data/users.example.json scripts/run.sh |
+  base64 | fold -w 76

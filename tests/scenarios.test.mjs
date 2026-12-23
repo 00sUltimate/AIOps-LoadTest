@@ -1,0 +1,184 @@
+// Only use an ephemeral loopback server and synthetic credentials in a new directory.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const local = join(root, '.tools/k6-v2.4.0-windows-amd64/k6.exe');
+const k6 = process.env.K6_BIN || (existsSync(local) ? local : 'k6');
+const users = [1, 2].map(id => ({ email: `vu${id}@example.invalid`, password: `fixture-${id}` }));
+
+async function simulate(t, script, { fault, vus = 1, writes = false, accounts = users } = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'aiops-k6-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  cpSync(join(root, 'k6'), join(cwd, 'k6'), { recursive: true });
+  mkdirSync(join(cwd, 'data'));
+  writeFileSync(join(cwd, 'data/users.json'), JSON.stringify(accounts));
+  const events = [];
+  const plans = new Map();
+  const sessions = new Map();
+  let nextId = 40;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname.slice('/api/v1'.length);
+    if (!url.pathname.startsWith('/api/v1/')) {
+      res.writeHead(404).end();
+      return;
+    }
+    const method = req.method;
+    const route = method + ' ' + path;
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    const token = req.headers.authorization?.slice(7);
+    const email = sessions.get(token);
+    events.push({ route, email, title: body.title });
+    function send(status, data) {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    }
+    function issue(owner, generation) {
+      const accessToken = generation + '-' + owner;
+      sessions.set(accessToken, owner);
+      send(200, { accessToken, refreshToken: 'refresh-' + accessToken });
+    }
+    if (route === 'GET /places') {
+      const items = fault === 'empty' ? [] : [{ placeId: 17 }];
+      return send(200, { items, totalCount: items.length });
+    }
+    if (route === 'GET /places/17') return send(200, { placeId: 17, title: 'Park' });
+    if (route === 'GET /places/17/reviews') return send(200, { items: [], totalCount: 0 });
+    if (route === 'POST /auth/login') {
+      const user = users.find(u => u.email === body.email && u.password === body.password);
+      if (!user || fault === 'login') return send(401, {});
+      return issue(user.email, 1);
+    }
+    if (route === 'POST /auth/refresh') {
+      const previous = body.refreshToken?.slice(8);
+      const owner = sessions.get(previous);
+      if (!owner) return send(401, {});
+      sessions.delete(previous);
+      return issue(owner, 2);
+    }
+    if (!email) return send(401, {});
+    if (route === 'GET /members/me') return send(200, { memberId: 1, email });
+    if (route === 'POST /auth/logout' && body.refreshToken === 'refresh-' + token) {
+      sessions.delete(token);
+      return send(204);
+    }
+    if (route === 'GET /plans') return send(200, { items: [{ planId: 1, title: 'existing' }] });
+    if (route === 'POST /plans') {
+      if (fault === 'mismatch') return send(201, { planId: 1, title: 'existing' });
+      if (!body.title?.startsWith('k6-') || !body.startDate || body.startDate !== body.endDate ||
+          body.days?.[0]?.dayNo !== 1 || body.days[0].items.length) return send(400, {});
+      const plan = { ...body, planId: ++nextId };
+      plans.set(plan.planId, { plan, email });
+      return send(201, plan);
+    }
+    const id = Number(path.split('/')[2]);
+    const entry = plans.get(id);
+    if (entry?.email !== email) return send(403, {});
+    if (route === `POST /plans/${id}/items`) {
+      if (fault === 'add' || body.placeId !== 17 || body.dayNo !== 1) return send(400, {});
+      const item = { ...body, seq: 1, itemId: 25 };
+      entry.plan.days[0].items.push(item);
+      return send(201, item);
+    }
+    if (route === `GET /plans/${id}`) {
+      return send(200, fault === 'detail' ? { ...entry.plan, days: [] } : entry.plan);
+    }
+    if (route === `DELETE /plans/${id}`) {
+      if (fault === 'delete') return send(503, {});
+      plans.delete(id);
+      return send(204);
+    }
+    send(404, {});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const env = { ...process.env, BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    VUS: String(vus), ALLOW_PLAN_WRITES: String(writes), ROUNDS: script === 'user-flow' ? '10' : '1' };
+  let result;
+  try {
+    result = await promisify(execFile)(k6, ['run', '--no-usage-report', '--quiet', `k6/tests/${script}.js`],
+      { cwd, env, timeout: 60000 });
+  } catch (error) {
+    if (typeof error.code !== 'number') throw error;
+    result = error;
+  }
+  const output = result.stdout + result.stderr;
+  assert.doesNotMatch(output, /fixture-[12]|refresh-[12]-|vu[12]@example/);
+  return { events, plans, sessions, code: result.code ?? 0, output,
+    count: route => events.filter(event => event.route === route).length };
+}
+
+test('search smoke accepts an empty page and sends one request', async t => {
+  const run = await simulate(t, 'smoke', { fault: 'empty' });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.events.length, 1);
+  assert.equal(run.count('GET /places'), 1);
+});
+
+test('anonymous browse checks a search result and its reviews', async t => {
+  const run = await simulate(t, 'browse');
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.count('GET /places/17/reviews'), 1);
+});
+
+test('two independent logins rotate tokens and log out', async t => {
+  const run = await simulate(t, 'login', { vus: 2 });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.count('POST /auth/refresh'), 2);
+  assert.equal(run.count('GET /members/me'), 4);
+  assert.equal(run.sessions.size, 0);
+  assert.equal(new Set(run.events.filter(e => e.route === 'POST /auth/logout').map(e => e.email)).size, 2);
+});
+
+test('concurrent users add, verify and remove only their own plans', async t => {
+  const run = await simulate(t, 'plan', { writes: true, vus: 2 });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.count('POST /plans'), 2);
+  for (const id of [41, 42]) {
+    assert.equal(run.count(`POST /plans/${id}/items`), 1);
+    assert.equal(run.count(`GET /plans/${id}`), 1);
+    assert.equal(run.count(`DELETE /plans/${id}`), 1);
+  }
+  assert.equal(run.plans.size + run.sessions.size, 0);
+});
+
+test('mixed cycle has six guests, three member reads and one temporary trip', async t => {
+  const run = await simulate(t, 'user-flow', { writes: true });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.count('GET /places'), 10);
+  assert.equal(run.count('POST /auth/login'), 4);
+  assert.equal(run.count('GET /plans'), 4);
+  assert.equal(run.count('POST /plans'), 1);
+  assert.equal(run.count('GET /plans/41'), 1);
+  assert.equal(run.count('DELETE /plans/41'), 1);
+  assert.equal(run.plans.size + run.sessions.size, 0);
+});
+
+for (const fault of ['login', 'empty', 'mismatch', 'add', 'detail', 'delete']) {
+  test('plan failure at ' + fault + ' does not affect existing data', async t => {
+    const run = await simulate(t, 'plan', { writes: true, fault });
+    assert.equal(run.code, 99, run.output);
+    assert.equal(run.count('DELETE /plans/1'), 0);
+    assert.equal(run.count('DELETE /plans/41'), ['add', 'detail', 'delete'].includes(fault) ? 1 : 0);
+    assert.equal(run.sessions.size, 0);
+    if (fault === 'delete') assert.match(run.output, /Cleanup failed for test plan 41/);
+  });
+}
+
+test('missing write permission and invalid account pools prevent all requests', async t => {
+  for (const options of [{}, { writes: true, vus: 3 }, { writes: true, accounts: [users[0], users[0]] }]) {
+    const run = await simulate(t, 'plan', options);
+    assert.notEqual(run.code, 0);
+    assert.equal(run.events.length, 0);
+  }
+});

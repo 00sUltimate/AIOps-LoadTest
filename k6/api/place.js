@@ -1,9 +1,15 @@
-import http from 'k6/http';
-import { baseUrl } from '../config/env.js';
+import { expectJson, request } from './client.js';
 
 export function searchPlaces(keyword = '') {
-  return http.get(
-    `${baseUrl}/api/v1/places?areaCode=11&page=0&size=1&keyword=${encodeURIComponent(keyword)}`,
-    { timeout: '10s', redirects: 0, tags: { name: 'GET /api/v1/places' } },
-  );
+  return request('GET', `/places?areaCode=11&page=0&size=1&keyword=${encodeURIComponent(keyword)}`);
+}
+
+export function placeDetail(placeId) {
+  return expectJson(request('GET', `/places/${placeId}`), 'selected place detail', 200,
+    data => data.placeId === placeId && typeof data.title === 'string');
+}
+
+export function placeReviews(placeId) {
+  return expectJson(request('GET', `/places/${placeId}/reviews?page=0&size=10`),
+    'place reviews page', 200, data => Array.isArray(data.items) && Number.isInteger(data.totalCount));
 }

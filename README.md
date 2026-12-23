@@ -1,6 +1,15 @@
 # AIOps LoadTest
 
-TripAdvisor 관광지 검색 API를 k6로 검증합니다. `smoke`는 가상 사용자 1명이 한 번 요청합니다. `load`는 1분 동안 최대 5명이 검색어를 바꿔 가며 요청합니다. 두 테스트 모두 HTTP 200과 응답의 `items`, `totalCount`를 검사합니다.
+TripAdvisor의 검색, 회원 인증, 일정 관리 API를 k6로 검증합니다. `bash scripts/run.sh <이름>`으로 실행합니다. 이름을 생략하면 `smoke`만 실행합니다.
+
+| 이름 | 기본 동작 | 준비 사항 |
+| --- | --- | --- |
+| `smoke` | 관광지 검색 1회, 응답 형식 검사 | 없음 |
+| `load` | 검색어를 순환하며 1분 동안 1 → 5 → 0 VU | 없음 |
+| `browse` | 검색 → 첫 관광지 상세 → 리뷰 목록 | 서울 지역 검색 결과 1개 이상 |
+| `login` | 로그인 → 내 정보 → 토큰 갱신 → 내 정보 재확인 → 로그아웃 | 테스트 계정 |
+| `plan` | 로그인 → 관광지 탐색 → 일정 목록 → 일정 생성 → 관광지 추가 → 상세 검증 → 삭제 → 로그아웃 | 검색 결과, 테스트 계정, 쓰기 허용 |
+| `user-flow` | 10회당 비회원 탐색 6회, 회원 탐색과 일정 목록 조회 3회, 일정 작성 1회 | `plan`과 동일 |
 
 ## 실행
 
@@ -20,6 +29,33 @@ $env:BASE_URL = 'http://127.0.0.1:8080'
 k6 run --no-usage-report k6/tests/smoke.js
 k6 run --no-usage-report k6/tests/load.js
 ```
+
+## 로그인과 일정 테스트
+
+이미 등록된 테스트 계정을 `data/users.example.json` 형식으로 `data/users.json`에 저장합니다. 가상 사용자(VU)마다 별개의 계정이 필요합니다. 원격 로그인은 HTTPS만 지원합니다. HTTP는 localhost와 127.0.0.1에서만 사용합니다.
+
+```bash
+export BASE_URL=http://127.0.0.1:8080
+bash scripts/run.sh browse
+bash scripts/run.sh login
+ALLOW_PLAN_WRITES=true bash scripts/run.sh plan
+VUS=2 ROUNDS=10 ALLOW_PLAN_WRITES=true bash scripts/run.sh user-flow
+```
+
+```powershell
+$env:BASE_URL = 'http://127.0.0.1:8080'
+k6 run --no-usage-report k6/tests/login.js
+k6 run --no-usage-report -e ALLOW_PLAN_WRITES=true k6/tests/plan.js
+k6 run --no-usage-report -e VUS=2 -e ROUNDS=10 -e ALLOW_PLAN_WRITES=true k6/tests/user-flow.js
+```
+
+`browse`, `login`, `plan`, `user-flow`는 기본 1 VU입니다. `ROUNDS`는 사용자당 반복 횟수이며 기본 1회, `user-flow`만 기본 10회입니다. 통합 시나리오의 60/30/10 비율은 사용자 행동 횟수 기준입니다. 10의 배수로 실행하면 비율이 유지됩니다. 세션 사이에 1~3초 쉬며 전체 실행 제한은 30분입니다.
+
+일정 쓰기 테스트는 생성 응답의 제목과 ID를 확인한 후 해당 일정만 삭제합니다. 생성 결과가 불분명하거나 삭제가 실패하면 로그에 남은 `k6-` 제목으로 확인합니다. 강제 종료하면 임시 일정이 남을 수 있습니다. `ALLOW_PLAN_WRITES`, `VUS`, `ROUNDS`는 실행 시 직접 전달합니다.
+
+## 로컬 회귀 테스트
+
+Node.js 20 이상과 k6 환경에서 `node --test tests/scenarios.test.mjs`를 실행합니다. 임시 디렉토리에 만든 가상 계정과 로컬 모의 서버만 사용합니다. k6가 PATH에 없으면 `K6_BIN`에 실행 파일의 절대 경로를 지정합니다.
 
 ## AWS 실습 서버
 
