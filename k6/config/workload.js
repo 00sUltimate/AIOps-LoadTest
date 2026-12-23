@@ -11,38 +11,38 @@ function positiveInt(name, fallback) {
 // A repeated target is a stable window for comparing latency and throughput.
 const profiles = {
   capacity: {
-    peak: 1000,
+    peak: 50,
     stages: [
-      ...[0.05, 0.1, 0.3, 0.5, 1].flatMap((ratio, i) => [
-        [`ramp${i + 1}`, 60, ratio], [`level${i + 1}`, 234, ratio],
+      ...[0.2, 0.4, 0.6, 0.8, 1].flatMap((ratio, i) => [
+        [`ramp${i + 1}`, 12, ratio], [`level${i + 1}`, 45, ratio],
       ]),
-      ['down', 30, 0],
+      ['down', 15, 0],
     ],
   },
   autoscaling: {
-    peak: 1000,
+    peak: 60,
     stages: [
-      ['warmup', 60, 0.1], ['baseline', 240, 0.1], ['up', 300, 1],
-      ['peak', 600, 1], ['down', 120, 0.1], ['recovery', 480, 0.1],
+      ['warmup', 30, 1 / 6], ['baseline', 90, 1 / 6], ['up', 60, 1],
+      ['peak', 360, 1], ['down', 30, 1 / 6], ['recovery', 330, 1 / 6],
     ],
   },
   'spike-large': {
-    peak: 3000,
+    peak: 100,
     stages: [
-      ['warmup', 30, 1 / 30], ['baseline', 30, 1 / 30], ['up', 5, 1],
-      ['peak', 120, 1], ['down', 5, 1 / 30], ['recovery', 410, 1 / 30],
+      ['warmup', 15, 0.1], ['baseline', 30, 0.1], ['up', 5, 1],
+      ['peak', 30, 1], ['down', 5, 0.1], ['recovery', 95, 0.1],
     ],
   },
   'mixed-load': {
-    peak: 500,
-    stages: [['warmup', 120, 1], ['peak', 960, 1], ['down', 120, 0]],
+    peak: 5,
+    stages: [['warmup', 30, 1], ['peak', 240, 1], ['down', 30, 0]],
   },
   soak: {
-    peak: 300,
+    peak: 15,
     stages: [
-      ['warmup', 300, 1],
-      ...Array.from({ length: 5 }, (_, i) => [`window${i + 1}`, 600, 1]),
-      ['down', 300, 0],
+      ['warmup', 75, 1],
+      ...Array.from({ length: 5 }, (_, i) => [`window${i + 1}`, 150, 1]),
+      ['down', 75, 0],
     ],
   },
 };
@@ -72,7 +72,9 @@ export function largeWorkload(mixed) {
   if (!spec || mixed !== (profile === 'mixed-load')) throw new Error('Invalid LOAD_PROFILE for this script');
   if (__ENV.ALLOW_LARGE_LOAD !== 'true') throw new Error('Set ALLOW_LARGE_LOAD=true for a large load test');
   const peak = positiveInt('VUS', spec.peak);
-  if (peak > 3000) throw new Error('VUS must be at most 3000');
+  // Mixed sessions make several API calls and may create temporary plans.
+  const maxVus = mixed ? 10 : 100;
+  if (peak > maxVus) throw new Error(`VUS must be at most ${maxVus} for ${profile}`);
   const mode = __ENV.AIOPS_MODE ?? 'UNSPECIFIED';
   const runId = __ENV.RUN_ID ?? 'local';
   if (!['OFF', 'DRY_RUN', 'AUTO', 'UNSPECIFIED'].includes(mode)) throw new Error('Invalid AIOPS_MODE');
@@ -80,7 +82,7 @@ export function largeWorkload(mixed) {
   const p95 = positiveInt('P95_MS', 1000);
   const total = spec.stages.reduce((sum, [, seconds]) => sum + seconds, 0);
   const seconds = positiveInt('DURATION_SECONDS', total);
-  if (seconds < 10 || seconds > 14400) throw new Error('DURATION_SECONDS must be 10..14400');
+  if (seconds < 10 || seconds > 900) throw new Error('DURATION_SECONDS must be 10..900');
   const stop = threshold => ({ threshold, abortOnFail: true, delayAbortEval: '30s' });
   const thresholds = {
     checks: ['rate>=0.99', stop('rate>=0.95')],

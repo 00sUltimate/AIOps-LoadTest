@@ -1,6 +1,6 @@
-# 대규모 부하와 AIOps 효과 비교
+# 실습용 부하와 AIOps 효과 비교
 
-목표는 부하가 증가할 때 처리량이 어디에서 정체되는지 확인하고, 같은 부하에서 AI Core 모드에 따라 지연과 오류가 어떻게 달라지는지 비교하는 것이다. VU는 가상 사용자 수다. 응답이 느려지면 같은 VU에서도 초당 요청 수(RPS)가 줄어든다.
+목표는 작은 부하부터 단계별 처리량을 확인하고, 같은 부하에서 AI Core 모드에 따라 지연과 오류가 어떻게 달라지는지 비교하는 것이다. VU는 k6의 가상 사용자 수다. VU를 늘려도 그 수만큼 EC2 인스턴스가 생성되지는 않는다. 실제 비용은 실행 시간, 요청량, 로그와 전송량, 추가로 확장된 자원 등에 따라 달라진다. 다섯 프로필의 상한은 한 번의 실행에 적용되며 비용 한도를 보장하지 않는다.
 
 ## 첫 실행
 
@@ -29,11 +29,13 @@ k6 run --no-usage-report -e ALLOW_LARGE_LOAD=true -e LOAD_PROFILE=capacity -e VU
 
 | 명령 | 기본 부하 곡선 | 보고서에 남는 유지 구간 |
 | --- | --- | --- |
-| `capacity` | 50·100·300·500·1,000 VU까지 단계마다 60초간 증가 후 234초 유지. 마지막 30초간 종료 | `level1`~`level5`에서 RPS가 정체되거나 지연·실패율이 기준을 넘는 첫 단계 확인 |
-| `autoscaling` | 1분간 100 VU까지 증가, 4분 유지, 5분간 1,000까지 증가, 10분 유지, 2분간 100까지 감소, 8분 유지 | `baseline`·`peak`·`recovery`를 ECS 이벤트 및 CPU와 대조 |
-| `spike-large` | 30초간 100 VU까지 증가, 30초 유지, 5초간 3,000까지 증가, 120초 유지, 5초간 100까지 감소, 410초 유지 | `baseline`·`peak`·`recovery`에서 오류 증가와 회복 확인 |
-| `mixed-load` | 2분간 500 VU까지 증가, 16분 유지, 2분간 종료 | `peak`에서 혼합 API 전체의 응답 품질 측정 |
-| `soak` | 5분간 300 VU까지 증가, 50분 유지, 5분간 종료 | `window1`~`window5`의 10분 단위 변화와 메모리·DB 연결 추이 비교 |
+| `capacity` | 10·20·30·40·50 VU까지 단계마다 12초간 증가 후 45초 유지. 마지막 15초간 종료 | `level1`~`level5`에서 처리량과 지연 변화 확인 |
+| `autoscaling` | 30초간 10 VU까지 증가, 90초 유지, 60초간 60까지 증가, 6분 유지, 30초간 10까지 감소, 5분 30초 유지 | `baseline`·`peak`·`recovery`를 ECS 이벤트 및 CPU와 대조 |
+| `spike-large` | 15초간 10 VU까지 증가, 30초 유지, 5초간 100까지 증가, 30초 유지, 5초간 10까지 감소, 95초 유지 | `baseline`·`peak`·`recovery`에서 오류 증가와 회복 확인 |
+| `mixed-load` | 30초간 5 VU까지 증가, 4분 유지, 30초간 종료 | `peak`에서 혼합 API 전체의 응답 품질 측정 |
+| `soak` | 75초간 15 VU까지 증가, 12분 30초 유지, 75초간 종료 | `window1`~`window5`의 2분 30초 단위 변화와 메모리·DB 연결 추이 비교 |
+
+이 범위에서 처리량 정체나 ECS 확장이 발생하지 않을 수 있다. 관측한 최대 부하와 CPU를 기록하고 확장 이벤트가 없으면 해당 조건에서 미발생으로 표시한다. 15분의 `soak`로는 단기 추이만 확인할 수 있다.
 
 검색 프로필 네 개는 궁·박물관·공원 키워드를 순환한다. 캐시 적중이 많은 검색 경로의 성능을 보여 주므로 전체 서비스 처리량으로 일반화하지 않는다. 각 검색 또는 혼합 세션 후 1~3초 쉰다.
 
@@ -53,8 +55,8 @@ K6_USERS_FILE="$HOME/.config/aiops/users.json" ALLOW_PLAN_WRITES=true \
 | 변수 | 의미 |
 | --- | --- |
 | `ALLOW_LARGE_LOAD` | 정확히 `true`인 경우에만 실행 |
-| `VUS` | 최대 1~3,000명. 기본값은 위 표의 최대치. 중간 목표는 비례 조정 후 올림 |
-| `DURATION_SECONDS` | 전체 부하 시간 10~14,400초. 각 단계의 비율 유지. 종료 유예 제외 |
+| `VUS` | 검색 프로필 1~100명, `mixed-load` 1~10명. 기본값은 위 표의 최대치. 중간 목표는 비례 조정 후 올림 |
+| `DURATION_SECONDS` | 전체 부하 시간 10~900초. 각 단계의 비율 유지. 종료 유예 제외 |
 | `P95_MS` | 전체와 각 유지 구간의 HTTP 응답 시간 p95 상한, 기본 1,000ms. 실험 전 서비스 목표에 맞춰 조정 |
 | `AIOPS_MODE` | 실제 설정을 확인한 후 `OFF`·`DRY_RUN`·`AUTO` 중 하나로 기록. 생략 시 `UNSPECIFIED`. AI Core의 설정을 변경하지 않음 |
 | `RUN_ID` | 영문·숫자·점·밑줄·하이픈 1~64자. Bash는 UTC 시각과 프로세스 번호로 자동 생성, 직접 실행은 기본 `local` |
@@ -66,15 +68,15 @@ K6_USERS_FILE="$HOME/.config/aiops/users.json" ALLOW_PLAN_WRITES=true \
 
 1. 같은 서비스 버전, 초기 ECS 용량, 데이터·캐시 조건, 부하 발생기와 네트워크를 준비한다. 기존 ECS 자동 확장 정책은 두 번 모두 동일하게 유지한다.
 2. AI Core가 꺼진 상태에서 첫 실험을 진행한다. 완료 후 원래 태스크 수와 자원 상태로 돌아왔는지 확인한다.
-3. 실제 AI Core 모드가 변경됐는지 확인한 후 두 번째 실험을 진행한다. 판단만 기록하는 실험은 `DRY_RUN`을 사용한다. 예시의 100 VU는 비교 절차 확인용이므로 용량 실험 결과에 맞춰 양쪽을 동일하게 조정한다.
+3. 실제 AI Core 모드가 변경됐는지 확인한 후 두 번째 실험을 진행한다. 판단만 기록하는 실험은 `DRY_RUN`을 사용한다. 두 실행 모두 기본 최대 60 VU를 사용하며, 필요하면 양쪽을 동일하게 조정한다.
 
 ```bash
 # OFF 상태에서 실행
-AIOPS_MODE=OFF ALLOW_LARGE_LOAD=true VUS=100 REPORT_PATH=results/off.json \
+AIOPS_MODE=OFF ALLOW_LARGE_LOAD=true REPORT_PATH=results/off.json \
   bash scripts/run.sh autoscaling
 
 # 환경을 복원하고 실제 AUTO 상태를 확인한 뒤 별도로 실행
-AIOPS_MODE=AUTO ALLOW_LARGE_LOAD=true VUS=100 REPORT_PATH=results/auto.json \
+AIOPS_MODE=AUTO ALLOW_LARGE_LOAD=true REPORT_PATH=results/auto.json \
   bash scripts/run.sh autoscaling
 ```
 

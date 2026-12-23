@@ -236,7 +236,7 @@ test('large profiles reject unsafe settings before sending traffic', async t => 
   const load = { LOAD_PROFILE: 'capacity', ALLOW_LARGE_LOAD: 'true', DURATION_SECONDS: '10' };
   for (const override of [
     { ALLOW_LARGE_LOAD: 'false' }, { LOAD_PROFILE: 'mixed-load' }, { LOAD_PROFILE: 'typo' },
-    { P95_MS: '0' }, { DURATION_SECONDS: '9' }, { AIOPS_MODE: 'typo' },
+    { P95_MS: '0' }, { DURATION_SECONDS: '9' }, { DURATION_SECONDS: '901' }, { AIOPS_MODE: 'typo' },
   ]) {
     const run = await simulate(t, 'load', { load: { ...load, ...override } });
     assert.notEqual(run.code, 0, run.output);
@@ -250,24 +250,28 @@ test('large profiles reject unsafe settings before sending traffic', async t => 
   }
 });
 
-test('inspect the full-size schedules without starting VUs', async t => {
+test('inspect the default schedules and VU limits without starting VUs', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'aiops-inspect-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const accounts = join(dir, 'users.json');
-  writeFileSync(accounts, JSON.stringify(Array.from({ length: 500 }, (_, id) =>
-    ({ email: `vu${id}@example.invalid`, password: 'fixture' }))));
+  const fixtures = Array.from({ length: 11 }, (_, id) =>
+    ({ email: `vu${id}@example.invalid`, password: 'fixture' }));
+  writeFileSync(accounts, JSON.stringify(fixtures.slice(0, 5)));
   const cases = [
-    ['capacity', 1500, [50, 50, 100, 100, 300, 300, 500, 500, 1000, 1000, 0]],
-    ['autoscaling', 1800, [100, 100, 1000, 1000, 100, 100]],
-    ['spike-large', 600, [100, 100, 3000, 3000, 100, 100]],
-    ['mixed-load', 1200, [500, 500, 0]],
-    ['soak', 3600, [300, 300, 300, 300, 300, 300, 0]],
+    ['capacity', 300, [10, 10, 20, 20, 30, 30, 40, 40, 50, 50, 0]],
+    ['autoscaling', 900, [10, 10, 60, 60, 10, 10]],
+    ['spike-large', 180, [10, 10, 100, 100, 10, 10]],
+    ['mixed-load', 300, [5, 5, 0]],
+    ['soak', 900, [15, 15, 15, 15, 15, 15, 0]],
   ];
-  for (const [profile, seconds, targets] of cases) {
+  function inspect(profile, ...extra) {
     const script = profile === 'mixed-load' ? 'user-flow' : 'load';
-    const { stdout } = await promisify(execFile)(k6, ['inspect', '-e', 'BASE_URL=http://127.0.0.1',
+    return promisify(execFile)(k6, ['inspect', '-e', 'BASE_URL=http://127.0.0.1',
       '-e', 'ALLOW_LARGE_LOAD=true', '-e', 'ALLOW_PLAN_WRITES=true', '-e', `K6_USERS_FILE=${accounts}`,
-      '-e', `LOAD_PROFILE=${profile}`, `k6/tests/${script}.js`], { cwd: root });
+      '-e', `LOAD_PROFILE=${profile}`, ...extra, `k6/tests/${script}.js`], { cwd: root });
+  }
+  for (const [profile, seconds, targets] of cases) {
+    const { stdout } = await inspect(profile);
     const { stages } = JSON.parse(stdout).scenarios.large;
     assert.deepEqual(stages.map(s => s.target), targets);
     const duration = stages.reduce((total, stage) => {
@@ -276,10 +280,13 @@ test('inspect the full-size schedules without starting VUs', async t => {
     }, 0);
     assert.equal(duration, seconds);
   }
+  writeFileSync(accounts, JSON.stringify(fixtures));
+  await inspect('mixed-load', '-e', 'VUS=10');
+  await assert.rejects(inspect('mixed-load', '-e', 'VUS=11'), /at most 10 for mixed-load/);
+  await assert.rejects(inspect('capacity', '-e', 'VUS=101'), /at most 100 for capacity/);
+  await assert.rejects(inspect('autoscaling', '-e', 'VUS=1000'), /at most 100 for autoscaling/);
   writeFileSync(accounts, JSON.stringify(users));
-  await assert.rejects(promisify(execFile)(k6, ['inspect', '-e', 'BASE_URL=http://127.0.0.1',
-    '-e', 'ALLOW_LARGE_LOAD=true', '-e', 'ALLOW_PLAN_WRITES=true', '-e', `K6_USERS_FILE=${accounts}`,
-    '-e', 'LOAD_PROFILE=mixed-load', 'k6/tests/user-flow.js'], { cwd: root }), /account per peak VU/);
+  await assert.rejects(inspect('mixed-load'), /account per peak VU/);
 });
 
 test('the report records failed checks even when HTTP succeeded', async t => {
@@ -314,8 +321,8 @@ test('compare reports only for complete, matching schedules and distinct modes',
 test('scaled profiles produce per-window summaries on loopback', { concurrency: 5 }, async t => {
   const cases = [
     ['capacity', 26, ['level1', 'level2', 'level3', 'level4', 'level5']],
-    ['autoscaling', 30, ['baseline', 'peak', 'recovery']],
-    ['spike-large', 72, ['baseline', 'peak', 'recovery']],
+    ['autoscaling', 40, ['baseline', 'peak', 'recovery']],
+    ['spike-large', 25, ['baseline', 'peak', 'recovery']],
     ['mixed-load', 14, ['peak']],
     ['soak', 25, ['window1', 'window2', 'window3', 'window4', 'window5']],
   ];
