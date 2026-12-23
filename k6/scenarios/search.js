@@ -1,8 +1,8 @@
 import { check } from 'k6';
 import { searchPlaces } from '../api/place.js';
 
-export function search() {
-  const response = searchPlaces();
+export function search(keyword = '') {
+  const response = searchPlaces(keyword);
   let page;
   try {
     page = response.json();

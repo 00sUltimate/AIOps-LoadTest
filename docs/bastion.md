@@ -1,44 +1,42 @@
-# AWS Bastion 배포
+# Terraform Bastion에서 k6 실행
 
-기존 Terraform에서 만든 서울 리전 `aiops-vpc`와 `aiops-public-*` 서브넷을 사용합니다. 별도 CloudFormation 스택 `aiops-loadtest-bastion`이 인스턴스와 전용 보안 그룹, IAM 역할과 인스턴스 프로필을 소유합니다. 기존 VPC를 철거하기 전에 이 스택부터 정리합니다.
+EC2, 네트워크, IAM, k6 설치는 [AIOps 인프라 PR #91](https://github.com/00sUltimate/AIOps/pull/91)에서 관리합니다. 병합 후 배포 입력에 `loadtest_enabled=true`를 설정하고 기존 plan 및 apply 승인 절차를 거쳐야 서버가 만들어집니다. 이 저장소에서는 AWS 리소스를 만들지 않습니다.
 
-- Amazon Linux 2023, t3.small, CPU 크레딧 standard, 암호화된 gp3 8 GiB
-- 자동 할당 공인 IPv4, 인바운드 규칙 없음, 아웃바운드 TCP 80과 443
-- [Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-instance-profile.html) 접속 전용 역할과 IMDSv2 사용. SSH 키와 GitHub 인증 정보는 넣지 않습니다.
-- EC2, 공인 IPv4, 스토리지와 트래픽 비용이 발생할 수 있습니다. 대규모 실험 전 발생기 CPU 크레딧과 네트워크도 확인합니다.
+## 서버 접속 확인
 
-## 준비와 배포
-
-Node.js 20 이상과 AWS CLI v2를 사용합니다. [AWS CLI 브라우저 로그인](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html)을 사용하거나 기존 프로젝트 프로필을 `AWS_PROFILE`로 지정합니다. 기본 프로필 이름은 `aiops-loadtest`입니다.
+Terraform의 `loadtest.session_url` 또는 EC2 콘솔에서 Session Manager로 접속합니다. 서버에 기본으로 설치되는 파일은 `/opt/aiops-loadtest/health.js`입니다. 서비스 점검용으로 `GET /healthz`를 한 번 요청합니다. 아래 예제 주소를 승인된 테스트 환경의 실제 주소로 바꿉니다.
 
 ```bash
-aws login --profile aiops-loadtest --region ap-northeast-2
-node scripts/bastion.mjs plan
+export PATH="/usr/local/bin:$PATH"
+export BASE_URL=https://test.example.invalid
+k6 version
+k6 run --no-usage-report /opt/aiops-loadtest/health.js
 ```
 
-`plan`은 계정, VPC, 인터넷 게이트웨이 경로가 있는 서브넷, 기존 Bastion 및 템플릿 유효성을 확인합니다. 실제 변경은 `create`에서 시작합니다. 위에 출력된 계정과 퍼블릭 서브넷 ID를 사용합니다.
+## 관광지 검색 테스트 전송
+
+개발 PC에서 이 저장소의 루트로 이동하고 Git Bash에서 실행합니다.
 
 ```bash
-node scripts/bastion.mjs create <ACCOUNT_ID> <SUBNET_ID>
-node scripts/bastion.mjs status
+bash scripts/pack.sh
 ```
 
-스택 생성과 부팅에는 시간이 걸립니다. `status`에서 스택 출력, k6 버전, SSM Online을 확인합니다. 설치 완료 표식이나 연결을 확인하지 못하면 종료 코드는 1입니다. 실패 시 CloudFormation 이벤트와 EC2 시스템 로그, 호스트의 `/var/log/aiops-loadtest.log`를 확인합니다. 재시도 전에 기존 리소스를 확인합니다.
+출력은 테스트 파일 7개를 묶은 Base64 한 줄입니다. 비밀값을 보호하는 암호화 기능은 없습니다. `.env`, 계정, 토큰과 테스트 결과는 묶음에 포함하지 않습니다. 본인이 만든 출력만 사용합니다.
 
-## 접속과 확인
-
-스택 출력의 SessionManager 링크로 접속합니다. 부팅 시 `scripts/setup.sh`와 연결 테스트 파일만 전송되며 `.env` 및 계정 파일은 제외됩니다. `node scripts/bastion.mjs render`로 부팅 스크립트를 확인할 수 있습니다.
+같은 Session Manager 세션에서 Bash를 실행하고 아래 `PASTE_BASE64_HERE`를 출력된 한 줄로 교체합니다. 새 작업 디렉토리에 압축을 풉니다. GitHub 로그인이나 별도 SSH 포트는 필요하지 않습니다.
 
 ```bash
-cd /opt/aiops-loadtest
-/usr/local/bin/k6 version
-/usr/local/bin/k6 inspect --env BASE_URL=http://127.0.0.1 k6/tests/smoke.js
+workdir=$(mktemp -d)
+cd "$workdir" || exit 1
+printf '%s' 'PASTE_BASE64_HERE' | base64 -d | tar -xzf -
+k6 inspect --env BASE_URL="$BASE_URL" k6/tests/load.js
 ```
 
-실제 테스트는 승인된 대상의 URL로 아래 명령을 실행할 때 시작합니다.
+## 실행 순서
 
-```bash
-BASE_URL=https://test.example.invalid bash scripts/run.sh
-```
+1. `bash scripts/run.sh smoke`로 `GET /api/v1/places` 응답을 한 번 확인합니다.
+2. 정상 응답을 확인한 후 부하를 주기로 한 시간에만 `bash scripts/run.sh load`를 실행합니다.
+3. 15초간 1명에서 5명으로 늘리고 30초 유지한 뒤 15초에 걸쳐 0명으로 줄입니다. 각 사용자는 검색마다 1~3초 쉽니다. 종료 유예 시간은 최대 5초입니다.
+4. HTTP 실패율 기준은 1% 미만입니다. 10초 이후 기준을 넘으면 조기 중단하도록 설정했습니다. 검사 성공률 기준은 99% 이상입니다. [결과 기록 양식](test-report.md)에 응답 지연과 실패율, 서버 지표를 기록합니다.
 
-실험을 마치면 결과 파일을 보관한 뒤 CloudFormation에서 해당 실습 스택만 삭제합니다. 인스턴스의 루트 볼륨도 함께 삭제됩니다. 일시 중지 시에는 EBS가 남으며 재시작 시 공인 주소가 바뀔 수 있습니다.
+종료 후 결과를 보관하고 배포 입력의 `loadtest_enabled`를 false로 되돌려 실습 서버 정리 계획을 확인합니다. 인스턴스가 제거되면 해당 서버 내부의 테스트 파일도 삭제됩니다.

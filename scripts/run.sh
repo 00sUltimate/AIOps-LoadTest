@@ -5,4 +5,8 @@ if [[ -z "${BASE_URL:-}" && -f .env ]]; then
   BASE_URL="$(sed -n 's/^BASE_URL=//p' .env | head -n 1 | tr -d '\r')"
 fi
 export BASE_URL="${BASE_URL:?Set BASE_URL or copy .env.example to .env}"
-exec k6 run --no-usage-report k6/tests/smoke.js
+case "${1:-smoke}" in
+  smoke|load) test_name="${1:-smoke}" ;;
+  *) echo 'Usage: bash scripts/run.sh [smoke|load]' >&2; exit 2 ;;
+esac
+exec k6 run --no-usage-report "k6/tests/$test_name.js"
