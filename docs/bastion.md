@@ -1,6 +1,13 @@
 # Terraform Bastion에서 k6 실행
 
-EC2, 네트워크, IAM, k6 설치는 [AIOps 인프라 PR #91](https://github.com/00sUltimate/AIOps/pull/91)에서 관리합니다. 병합 후 배포 입력에 `loadtest_enabled=true`를 설정하고 기존 plan 및 apply 승인 절차를 거쳐야 서버가 만들어집니다. 이 저장소에서는 AWS 리소스를 만들지 않습니다.
+## 자동 배포 최초 설정
+
+1. [AIOps 인프라](https://github.com/00sUltimate/AIOps/issues/105)의 bootstrap 입력에 `loadtest_bucket_name`을 추가하고 승인 절차를 거쳐 전용 버킷과 게시 역할을 준비합니다. GitHub OIDC 공급자가 없다면 인프라 문서의 생성 옵션을 확인합니다.
+2. **AIOps-LoadTest**의 Actions Variables에 `LOADTEST_BUCKET`(버킷 이름)과 `LOADTEST_PUBLISH_ROLE_ARN`(bootstrap의 `loadtest_publish_role_arn` 값)을 등록합니다. AWS 액세스 키는 필요 없습니다.
+3. main 병합 시 또는 Actions → k6 bundle → Run workflow에서 main을 선택해 첫 게시를 완료합니다. 변수가 비어 있으면 게시가 실패하므로 설정 후 다시 실행합니다. PR에서는 AWS 권한 없이 묶음 구성·구문과 모의 서버 회귀 테스트만 확인합니다.
+4. AIOps의 env 배포 입력에 `loadtest_enabled=true`와 같은 `loadtest_bucket_name`을 지정하고 plan 검토 후 apply합니다. 첫 동기화에 실패하면 준비 확인이 실패합니다.
+
+이후 main 변경 시 동일한 SHA-256으로 재현된 묶음만 서울 리전 버킷의 `k6/current.tar.gz`로 게시합니다. 이전 커밋을 재실행해도 최신 main을 덮어쓰지 않습니다. 스크립트를 추가할 때는 `scripts/pack.sh`의 포함 목록과 인프라의 허용 경로를 맞춥니다.
 
 ## 서버 접속 확인
 
@@ -13,7 +20,23 @@ k6 version
 k6 run --no-usage-report /opt/aiops-loadtest/health.js
 ```
 
-## 테스트 스크립트 전송
+## 자동 설치 확인 및 실행
+
+```bash
+root=/opt/aiops-loadtest/current
+cat "$root/REVISION"
+systemctl status aiops-k6-sync.timer
+export BASE_URL=https://test.example.invalid
+bash "$root/scripts/run.sh" smoke
+```
+
+매번 위 절대 경로로 실행하면 새 버전을 사용합니다. 아래 상대 경로 예제를 실행하려면 먼저 `cd "$root"`로 이동합니다. 이미 이동한 셸은 갱신 후 다시 이동해야 새 버전을 봅니다. 실행 중인 테스트는 이전 버전에서 계속 진행합니다.
+
+반영이 지연되면 게시한 커밋과 `REVISION`, `journalctl -u aiops-k6-sync.service`를 확인합니다. 다운로드나 무결성 검증 실패 시 기존 버전이 유지됩니다. 문제가 있는 변경은 main에서 되돌려 다시 게시합니다.
+
+## 수동 전송이 필요한 경우
+
+자동 동기화를 설정하지 않은 서버에서만 다음 절차를 사용합니다.
 
 개발 PC에서 이 저장소의 루트로 이동하고 Git Bash에서 실행합니다.
 
@@ -65,7 +88,7 @@ PowerShell에서는 `k6 run --no-usage-report -e FAULT_TARGET=database k6/tests/
 
 ## 추가 시나리오
 
-`bash scripts/run.sh browse`는 계정 없이 실행됩니다. 회원 시나리오를 사용하려면 전용 계정을 서버의 작업 디렉토리 아래 `data/users.json`에 별도로 준비하고 읽기 권한을 소유자로 제한합니다. 계정 값을 세션 명령줄이나 전송 묶음에 넣지 않습니다. HTTPS 테스트 주소를 사용합니다.
+`bash scripts/run.sh browse`는 계정 없이 실행됩니다. 회원 시나리오의 계정은 배포 디렉터리 밖의 개인 파일에 저장하고 소유자만 읽도록 제한합니다. 예를 들어 `export K6_USERS_FILE="$HOME/.config/aiops/users.json"`으로 절대 경로를 지정합니다. 계정 값을 세션 명령줄이나 전송 묶음에 넣지 않습니다. HTTPS 테스트 주소를 사용합니다.
 
 ```bash
 bash scripts/run.sh login
