@@ -9,7 +9,24 @@ function positiveInt(name, fallback) {
 
 // Each row is [phase, seconds, target as a fraction of peak VUs].
 // A repeated target is a stable window for comparing latency and throughput.
+// Keep the short, high-concurrency schedules separate from existing commands.
+const fastSearch = { peak: 1000, maxVus: 1000, maxSeconds: 65, abortDelay: '5s' };
 const profiles = {
+  'spike-1000': {
+    ...fastSearch,
+    stages: [
+      ['up', 1, 1], ['peak', 30, 1], ['down', 4, 0.1], ['recovery', 25, 0.1],
+    ],
+  },
+  'capacity-1000': {
+    ...fastSearch,
+    stages: [
+      ...[0.1, 0.25, 0.5, 0.75, 1].flatMap((ratio, i) => [
+        [`ramp${i + 1}`, 2, ratio], [`level${i + 1}`, 10, ratio],
+      ]),
+      ['down', 5, 0],
+    ],
+  },
   capacity: {
     peak: 50,
     stages: [
@@ -34,7 +51,7 @@ const profiles = {
     ],
   },
   'mixed-load': {
-    peak: 5,
+    peak: 5, maxVus: 10,
     stages: [['warmup', 30, 1], ['peak', 240, 1], ['down', 30, 0]],
   },
   soak: {
@@ -72,8 +89,7 @@ export function largeWorkload(mixed) {
   if (!spec || mixed !== (profile === 'mixed-load')) throw new Error('Invalid LOAD_PROFILE for this script');
   if (__ENV.ALLOW_LARGE_LOAD !== 'true') throw new Error('Set ALLOW_LARGE_LOAD=true for a large load test');
   const peak = positiveInt('VUS', spec.peak);
-  // Mixed sessions make several API calls and may create temporary plans.
-  const maxVus = mixed ? 10 : 100;
+  const maxVus = spec.maxVus ?? 100;
   if (peak > maxVus) throw new Error(`VUS must be at most ${maxVus} for ${profile}`);
   const mode = __ENV.AIOPS_MODE ?? 'UNSPECIFIED';
   const runId = __ENV.RUN_ID ?? 'local';
@@ -82,8 +98,9 @@ export function largeWorkload(mixed) {
   const p95 = positiveInt('P95_MS', 1000);
   const total = spec.stages.reduce((sum, [, seconds]) => sum + seconds, 0);
   const seconds = positiveInt('DURATION_SECONDS', total);
-  if (seconds < 10 || seconds > 900) throw new Error('DURATION_SECONDS must be 10..900');
-  const stop = threshold => ({ threshold, abortOnFail: true, delayAbortEval: '30s' });
+  const maxSeconds = spec.maxSeconds ?? 900;
+  if (seconds < 10 || seconds > maxSeconds) throw new Error(`DURATION_SECONDS must be 10..${maxSeconds}`);
+  const stop = threshold => ({ threshold, abortOnFail: true, delayAbortEval: spec.abortDelay ?? '30s' });
   const thresholds = {
     checks: ['rate>=0.99', stop('rate>=0.95')],
     http_req_failed: ['rate<0.01', stop('rate<0.05')],
@@ -142,6 +159,7 @@ export function largeWorkload(mixed) {
       const startMs = metrics.scenario_start_ms?.values.value;
       const report = {
         profile, mode, runId, vus: peak, seconds, p95LimitMs: p95,
+        observedPeakVus: metrics.vus?.values.max ?? null,
         startedAt: startMs ? new Date(startMs).toISOString() : null,
         finishedAt: new Date().toISOString(), durationMs: state.testRunDurationMs,
         requests: metrics.http_reqs?.values.count ?? 0,

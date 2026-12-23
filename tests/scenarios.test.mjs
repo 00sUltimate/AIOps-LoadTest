@@ -242,6 +242,11 @@ test('large profiles reject unsafe settings before sending traffic', async t => 
     assert.notEqual(run.code, 0, run.output);
     assert.equal(run.events.length, 0);
   }
+  for (const profile of ['spike-1000', 'capacity-1000']) {
+    const run = await simulate(t, 'load', { load: { ...load, LOAD_PROFILE: profile, ALLOW_LARGE_LOAD: 'false' } });
+    assert.notEqual(run.code, 0, run.output);
+    assert.equal(run.events.length, 0);
+  }
   const mixed = { ...load, LOAD_PROFILE: 'mixed-load' };
   for (const options of [{}, { writes: true, vus: 3 }]) {
     const run = await simulate(t, 'user-flow', { ...options, load: mixed });
@@ -258,6 +263,9 @@ test('inspect the default schedules and VU limits without starting VUs', async t
     ({ email: `vu${id}@example.invalid`, password: 'fixture' }));
   writeFileSync(accounts, JSON.stringify(fixtures.slice(0, 5)));
   const cases = [
+    ['spike-1000', 60, [1000, 1000, 100, 100], [1, 30, 4, 25]],
+    ['capacity-1000', 65, [100, 100, 250, 250, 500, 500, 750, 750, 1000, 1000, 0],
+      [2, 10, 2, 10, 2, 10, 2, 10, 2, 10, 5]],
     ['capacity', 300, [10, 10, 20, 20, 30, 30, 40, 40, 50, 50, 0]],
     ['autoscaling', 900, [10, 10, 60, 60, 10, 10]],
     ['spike-large', 180, [10, 10, 100, 100, 10, 10]],
@@ -270,20 +278,26 @@ test('inspect the default schedules and VU limits without starting VUs', async t
       '-e', 'ALLOW_LARGE_LOAD=true', '-e', 'ALLOW_PLAN_WRITES=true', '-e', `K6_USERS_FILE=${accounts}`,
       '-e', `LOAD_PROFILE=${profile}`, ...extra, `k6/tests/${script}.js`], { cwd: root });
   }
-  for (const [profile, seconds, targets] of cases) {
+  for (const [profile, seconds, targets, expectedDurations] of cases) {
     const { stdout } = await inspect(profile);
     const { stages } = JSON.parse(stdout).scenarios.large;
     assert.deepEqual(stages.map(s => s.target), targets);
-    const duration = stages.reduce((total, stage) => {
+    const durations = stages.map(stage => {
       const [, m, s] = /^(?:(\d+)m)?(\d+)s$/.exec(stage.duration);
-      return total + Number(m ?? 0) * 60 + Number(s);
-    }, 0);
-    assert.equal(duration, seconds);
+      return Number(m ?? 0) * 60 + Number(s);
+    });
+    assert.equal(durations.reduce((a, b) => a + b, 0), seconds);
+    if (expectedDurations) {
+      assert.deepEqual(durations, expectedDurations);
+      await assert.rejects(inspect(profile, '-e', 'VUS=1001'), /at most 1000/);
+      await assert.rejects(inspect(profile, '-e', 'DURATION_SECONDS=66'), /10\.\.65/);
+    }
   }
   writeFileSync(accounts, JSON.stringify(fixtures));
   await inspect('mixed-load', '-e', 'VUS=10');
   await assert.rejects(inspect('mixed-load', '-e', 'VUS=11'), /at most 10 for mixed-load/);
   await assert.rejects(inspect('capacity', '-e', 'VUS=101'), /at most 100 for capacity/);
+  await assert.rejects(inspect('spike-large', '-e', 'VUS=1000'), /at most 100 for spike-large/);
   await assert.rejects(inspect('autoscaling', '-e', 'VUS=1000'), /at most 100 for autoscaling/);
   writeFileSync(accounts, JSON.stringify(users));
   await assert.rejects(inspect('mixed-load'), /account per peak VU/);
@@ -318,8 +332,10 @@ test('compare reports only for complete, matching schedules and distinct modes',
   }
 });
 
-test('scaled profiles produce per-window summaries on loopback', { concurrency: 5 }, async t => {
+test('scaled profiles produce per-window summaries on loopback', { concurrency: 7 }, async t => {
   const cases = [
+    ['spike-1000', 14, ['peak', 'recovery']],
+    ['capacity-1000', 30, ['level1', 'level2', 'level3', 'level4', 'level5']],
     ['capacity', 26, ['level1', 'level2', 'level3', 'level4', 'level5']],
     ['autoscaling', 40, ['baseline', 'peak', 'recovery']],
     ['spike-large', 25, ['baseline', 'peak', 'recovery']],
@@ -339,6 +355,7 @@ test('scaled profiles produce per-window summaries on loopback', { concurrency: 
     assert.equal(report.profile, profile);
     assert.equal(report.mode, 'DRY_RUN');
     assert.equal(report.runId, 'loopback');
+    assert.equal(report.observedPeakVus, 2);
     assert.ok(Number.isFinite(Date.parse(report.startedAt)));
     assert.equal(report.requests, run.events.length);
     assert.equal(report.checkRate, 1);
