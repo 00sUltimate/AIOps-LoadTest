@@ -124,7 +124,7 @@ async function simulate(t, script, { fault, vus = 1, writes = false, accounts = 
   let result;
   try {
     result = await promisify(execFile)(k6, ['run', '--no-usage-report', '--quiet', `k6/tests/${script}.js`],
-      { cwd, env, timeout: 100000 });
+      { cwd, env, timeout: 120000 });
   } catch (error) {
     if (typeof error.code !== 'number') throw error;
     result = error;
@@ -242,7 +242,7 @@ test('large profiles reject unsafe settings before sending traffic', async t => 
     assert.notEqual(run.code, 0, run.output);
     assert.equal(run.events.length, 0);
   }
-  for (const profile of ['spike-1000', 'capacity-1000']) {
+  for (const profile of ['spike-1000', 'spike-3000', 'capacity-1000']) {
     const run = await simulate(t, 'load', { load: { ...load, LOAD_PROFILE: profile, ALLOW_LARGE_LOAD: 'false' } });
     assert.notEqual(run.code, 0, run.output);
     assert.equal(run.events.length, 0);
@@ -263,7 +263,8 @@ test('inspect the default schedules and VU limits without starting VUs', async t
     ({ email: `vu${id}@example.invalid`, password: 'fixture' }));
   writeFileSync(accounts, JSON.stringify(fixtures.slice(0, 5)));
   const cases = [
-    ['spike-1000', 60, [1000, 1000, 100, 100], [1, 30, 4, 25]],
+    ['spike-1000', 630, [1000, 1000, 100, 100], [1, 600, 4, 25]],
+    ['spike-3000', 630, [3000, 3000, 300, 300], [1, 600, 4, 25]],
     ['capacity-1000', 65, [100, 100, 250, 250, 500, 500, 750, 750, 1000, 1000, 0],
       [2, 10, 2, 10, 2, 10, 2, 10, 2, 10, 5]],
     ['capacity', 300, [10, 10, 20, 20, 30, 30, 40, 40, 50, 50, 0]],
@@ -289,8 +290,9 @@ test('inspect the default schedules and VU limits without starting VUs', async t
     assert.equal(durations.reduce((a, b) => a + b, 0), seconds);
     if (expectedDurations) {
       assert.deepEqual(durations, expectedDurations);
-      await assert.rejects(inspect(profile, '-e', 'VUS=1001'), /at most 1000/);
-      await assert.rejects(inspect(profile, '-e', 'DURATION_SECONDS=66'), /10\.\.65/);
+      const peak = Math.max(...targets);
+      await assert.rejects(inspect(profile, '-e', `VUS=${peak + 1}`), new RegExp(`at most ${peak}`));
+      await assert.rejects(inspect(profile, '-e', `DURATION_SECONDS=${seconds + 1}`), /DURATION_SECONDS must be/);
     }
   }
   writeFileSync(accounts, JSON.stringify(fixtures));
@@ -332,9 +334,11 @@ test('compare reports only for complete, matching schedules and distinct modes',
   }
 });
 
-test('scaled profiles produce per-window summaries on loopback', { concurrency: 7 }, async t => {
+test('scaled profiles produce per-window summaries on loopback', { concurrency: 8 }, async t => {
   const cases = [
-    ['spike-1000', 14, ['peak', 'recovery']],
+    // Keep the scaled recovery window longer than the 3s maximum think time.
+    ['spike-1000', 90, ['peak', 'recovery']],
+    ['spike-3000', 90, ['peak', 'recovery']],
     ['capacity-1000', 30, ['level1', 'level2', 'level3', 'level4', 'level5']],
     ['capacity', 26, ['level1', 'level2', 'level3', 'level4', 'level5']],
     ['autoscaling', 40, ['baseline', 'peak', 'recovery']],

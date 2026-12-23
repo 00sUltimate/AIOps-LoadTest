@@ -23,9 +23,9 @@ k6 run --no-usage-report -e ALLOW_LARGE_LOAD=true -e LOAD_PROFILE=capacity -e VU
 
 부하 발생기와 대상 서비스의 CPU·메모리·네트워크를 함께 확인한다. 특히 Bastion에서 CPU 크레딧 고갈이나 메모리 부족이 발생하면 측정값에 발생기의 한계가 섞인다. 이때는 부하를 낮추고 발생기 용량을 확보한 뒤 재측정한다. 기본 최대치로 실행하기 전에 낮은 VU부터 단계별로 올린다.
 
-## 빠른 검색 부하 1,000 VU
+## 단계별 검색과 10분 급증 실험
 
-기존 `spike-large`와 `capacity`는 최대 100 VU를 유지한다. 아래 두 명령은 승인된 환경에서 각각 따로 실행한다. Bastion에서 `BASE_URL`을 확인한 뒤 한 줄씩 사용한다. 이전 실험의 `VUS`와 `DURATION_SECONDS`가 남아 있어도 같은 조건으로 실행하도록 값을 명시했다.
+기존 `spike-large`와 `capacity`는 최대 100 VU를 유지한다. 아래 명령은 승인된 환경에서 각각 따로 실행한다. Bastion에서 `BASE_URL`을 확인한 뒤 한 줄씩 사용한다. 이전 실험의 `VUS`와 `DURATION_SECONDS`가 남아 있어도 같은 조건으로 실행하도록 값을 명시했다.
 
 ```bash
 run=/opt/aiops-loadtest/current/scripts/run.sh
@@ -36,10 +36,16 @@ ALLOW_LARGE_LOAD=true VUS=1000 DURATION_SECONDS=65 REPORT_PATH=/tmp/results/capa
 단계별 결과와 서버·발생기 자원 상태를 확인한 후 급증 실험을 따로 실행한다.
 
 ```bash
-ALLOW_LARGE_LOAD=true VUS=1000 DURATION_SECONDS=60 REPORT_PATH=/tmp/results/spike-1000.json bash "$run" spike-1000
+ALLOW_LARGE_LOAD=true VUS=1000 DURATION_SECONDS=630 REPORT_PATH=/tmp/results/spike-1000.json bash "$run" spike-1000
 ```
 
-시간은 k6가 VU 초기화를 마치고 시나리오를 시작한 시점부터 계산한다. 보고서의 `vus`는 목표치이고 `observedPeakVus`는 k6가 표본으로 관측한 최대 활성 VU 수다. 1,000 VU는 초당 1,000건을 보장하지 않는다. 각 구간의 `requests`, `rps`, `p95Ms`, `failureRate`를 함께 확인한다. 기존 `spike-large`와 달리 `spike-1000`은 시작 전 기준 구간을 생략한다. 두 실험은 짧아서 ECS 확장·축소를 끝까지 보려면 `autoscaling`을 사용한다.
+1,000 VU 결과에서 목표 부하가 실제로 발생했는지 확인한다. 서버가 정상화되고 Bastion CPU·메모리·네트워크에 여유가 있을 때만 추가 실험을 진행한다. 3,000 VU는 자동으로 이어서 실행되지 않는다.
+
+```bash
+ALLOW_LARGE_LOAD=true VUS=3000 DURATION_SECONDS=630 REPORT_PATH=/tmp/results/spike-3000.json bash "$run" spike-3000
+```
+
+k6의 VU 초기화 후 1초 동안 목표치까지 올리고 600초 유지한다. 4초에 걸쳐 최대치의 10%로 줄이고 25초간 관찰한다. `DURATION_SECONDS`는 전체 시간이다. 이전 명령에 있던 `60`을 그대로 사용하면 유지 구간도 짧아진다. 보고서의 `vus`는 목표치이고 `observedPeakVus`는 k6가 관측한 최대 활성 VU 수다. 각 구간의 `requests`, `rps`, `p95Ms`, `failureRate`도 함께 확인한다.
 
 ## 부하 곡선과 관측 구간
 
@@ -52,7 +58,8 @@ ALLOW_LARGE_LOAD=true VUS=1000 DURATION_SECONDS=60 REPORT_PATH=/tmp/results/spik
 | `spike-large` | 15초간 10 VU까지 증가, 30초 유지, 5초간 100까지 증가, 30초 유지, 5초간 10까지 감소, 95초 유지 | `baseline`·`peak`·`recovery`에서 오류 증가와 회복 확인 |
 | `mixed-load` | 30초간 5 VU까지 증가, 4분 유지, 30초간 종료 | `peak`에서 혼합 API 전체의 응답 품질 측정 |
 | `soak` | 75초간 15 VU까지 증가, 12분 30초 유지, 75초간 종료 | `window1`~`window5`의 2분 30초 단위 변화와 메모리·DB 연결 추이 비교 |
-| `spike-1000` | 1초간 1→1,000 VU, 30초 유지, 4초간 100까지 감소, 25초 유지 | `peak`·`recovery`의 오류율과 지연 비교 |
+| `spike-1000` | 1초간 1→1,000 VU, 10분 유지, 4초간 100까지 감소, 25초 유지 | `peak`·`recovery`의 오류율과 지연 비교 |
+| `spike-3000` | 1초간 1→3,000 VU, 10분 유지, 4초간 300까지 감소, 25초 유지 | `peak`·`recovery`의 오류율과 지연 비교 |
 | `capacity-1000` | 100·250·500·750·1,000 VU까지 단계별로 2초 증가 후 10초 유지. 마지막 5초간 종료 | `level1`~`level5` 유지 구간은 시작 후 2~12초, 14~24초, 26~36초, 38~48초, 50~60초 |
 
 이 범위에서 처리량 정체나 ECS 확장이 발생하지 않을 수 있다. 관측한 최대 부하와 CPU를 기록하고 확장 이벤트가 없으면 해당 조건에서 미발생으로 표시한다. 15분의 `soak`로는 단기 추이만 확인할 수 있다.
@@ -75,14 +82,14 @@ K6_USERS_FILE="$HOME/.config/aiops/users.json" ALLOW_PLAN_WRITES=true \
 | 변수 | 의미 |
 | --- | --- |
 | `ALLOW_LARGE_LOAD` | 정확히 `true`인 경우에만 실행 |
-| `VUS` | `spike-1000`·`capacity-1000`은 1~1,000명, 기존 검색은 1~100명, `mixed-load`는 1~10명. 기본값은 위 표의 최대치. 중간 목표는 비례 조정 후 올림 |
-| `DURATION_SECONDS` | `spike-1000`·`capacity-1000`은 10~65초, 나머지는 10~900초. 각 단계의 비율 유지. 종료 유예 제외 |
+| `VUS` | `spike-3000`은 1~3,000명, `spike-1000`·`capacity-1000`은 1~1,000명, 기존 검색은 1~100명, `mixed-load`는 1~10명. 기본값은 위 표의 최대치. 중간 목표는 비례 조정 후 올림 |
+| `DURATION_SECONDS` | `spike-1000`·`spike-3000`은 10~630초, `capacity-1000`은 10~65초, 나머지는 10~900초. 각 단계의 비율 유지. 종료 유예 제외 |
 | `P95_MS` | 전체와 각 유지 구간의 HTTP 응답 시간 p95 상한, 기본 1,000ms. 실험 전 서비스 목표에 맞춰 조정 |
 | `AIOPS_MODE` | 실제 설정을 확인한 후 `OFF`·`DRY_RUN`·`AUTO` 중 하나로 기록. 생략 시 `UNSPECIFIED`. AI Core의 설정을 변경하지 않음 |
 | `RUN_ID` | 영문·숫자·점·밑줄·하이픈 1~64자. Bash는 UTC 시각과 프로세스 번호로 자동 생성, 직접 실행은 기본 `local` |
 | `REPORT_PATH` | 선택한 JSON 저장 경로. 상위 폴더를 먼저 만들고 실행마다 다른 파일명 사용. 생략하면 콘솔에만 표시 |
 
-전체 검사 성공률 99% 이상, HTTP 실패율 1% 미만, p95 상한 미만이어야 통과한다. 각 유지 구간에서도 최소 1건의 요청과 HTTP 실패율·p95 기준을 요구한다. 지나치게 짧은 축소 실험에서는 구간에 요청이 없을 수 있다. 누적 HTTP 실패율이 5% 이상이거나 누적 검사 성공률이 95% 미만이면 조기 종료한다. 중단 기준은 `spike-1000`·`capacity-1000`은 시작 5초 후부터, 나머지는 30초 후부터 평가한다.
+전체 검사 성공률 99% 이상, HTTP 실패율 1% 미만, p95 상한 미만이어야 통과한다. 각 유지 구간에서도 최소 1건의 요청과 HTTP 실패율·p95 기준을 요구한다. 지나치게 짧은 축소 실험에서는 구간에 요청이 없을 수 있다. 누적 HTTP 실패율이 5% 이상이거나 누적 검사 성공률이 95% 미만이면 조기 종료한다. 중단 기준은 `spike-1000`·`spike-3000`·`capacity-1000`은 시작 5초 후부터, 나머지는 30초 후부터 평가한다.
 
 ## AI Core 모드별 결과 비교
 
