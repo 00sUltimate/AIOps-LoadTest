@@ -1,0 +1,16 @@
+.tools/
+.env
+.env.*
+!.env.example
+data/users*.json
+!data/users.example.json
+results/*
+!results/.gitkeep
+*.pem
+*.key
+*.log
+*.tfstate*
+.terraform/
+*.tfvars
+*.tfvars.json
+node_modules/
